@@ -27,6 +27,6 @@ function(mv_get_plugin_info)
         ERROR_VARIABLE err
     )
     if(NOT res EQUAL 0)
-        message(FATAL_ERROR "mv_get_plugin_info failed for '${ARG_PLUGIN}':\n${err}")
+        message(FATAL_ERROR "mv_get_plugin_info failed for '${ARG_PLUGIN_NAME}':\n${err}")
     endif()
 endfunction()

@@ -14,6 +14,8 @@ def main(argv=None) -> int:
     parser.add_argument("--output", required=True, type=Path, help="output file path")
     args = parser.parse_args(argv)
 
+    print(f"Extracting plugin '{args.plugin}' from {args.input} to {args.output}")
+
     try:
         merged = json.loads(args.input.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as e:
