@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.22)
 
 set(CLUSTERDATA "ClusterData")
 PROJECT(${CLUSTERDATA} LANGUAGES CXX)
+set(${CLUSTERDATA}_PluginName "Cluster")
 
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
@@ -70,6 +71,12 @@ set(MODEL_SOURCES
 set(DIALOG_SOURCES
     src/OverwriteClustersConfirmationDialog.h
     src/OverwriteClustersConfirmationDialog.cpp
+)
+
+mv_get_plugin_info(
+  INPUT "${CMAKE_CURRENT_SOURCE_DIR}../../PluginInfo.json"
+  PLUGIN_NAME "${CLUSTERDATA}_PluginName"
+  OUTPUT "PluginInfo.json"
 )
 
 set(CLUSTER_AUX
