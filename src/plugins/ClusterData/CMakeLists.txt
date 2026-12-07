@@ -76,7 +76,7 @@ set(DIALOG_SOURCES
 mv_get_plugin_info(
   INPUT "${CMAKE_CURRENT_SOURCE_DIR}/../../PluginInfo.json"
   PLUGIN_NAME "${${CLUSTERDATA}_PluginName}"
-  OUTPUT "PluginInfo.json"
+  OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/PluginInfo.json"
 )
 
 set(CLUSTER_AUX
