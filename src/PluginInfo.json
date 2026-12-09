@@ -1,0 +1,101 @@
+{
+  "common": {},
+  "plugins": [
+    {
+        "name" : "Cluster",
+        "version" :  {
+            "plugin" : "1.0.0"
+        },
+        "type" : "Data",
+        "dependencies" : ["Points"]
+    },
+    {
+      "name" : "ColorData",
+      "version" :  {
+          "plugin" : "1.0.0"
+      },
+      "type" : "Data",
+      "dependencies" : ["Points"]
+    },
+    {
+        "name" : "Data hierarchy",
+        "version" :  {
+            "plugin" : "1.0.0"
+        },
+        "type" : "System",
+        "dependencies" : []
+    },
+    {
+        "name" : "Data properties",
+        "version" :  {
+            "plugin" : "1.0.0"
+        },
+        "type" : "System",
+        "dependencies" : []
+    },
+    {
+      "name" : "Images",
+      "version" :  {
+          "plugin" : "1.0.0"
+      },
+      "type" : "Data",
+      "dependencies" : ["Points", "Cluster"]
+    },
+    {
+        "name" : "Logging",
+        "version" :  {
+            "plugin" : "1.0.0"
+        },
+        "type" : "System",
+        "dependencies" : []
+    },
+    {
+        "name" : "Points",
+        "version" :  {
+            "plugin" : "1.0.0"
+        },
+        "type" : "Data",
+        "dependencies" : []
+    },
+    {
+        "name" : "Sample scope",
+        "version" :  {
+            "plugin" : "1.0.0"
+        },
+        "type" : "System",
+        "dependencies" : []
+    },
+    {
+        "name" : "Shared parameters",
+        "version" :  {
+            "plugin" : "1.0.0"
+        },
+        "type" : "System",
+        "dependencies" : []
+    },
+    {
+        "name" : "Tasks",
+        "version" :  {
+            "plugin" : "1.0.0"
+        },
+        "type" : "System",
+        "dependencies" : []
+    },
+    {
+        "name" : "Text",
+        "version" :  {
+            "plugin" : "1.0.0"
+        },
+        "type" : "Data",
+        "dependencies" : []
+    },
+    {
+        "name" : "Tutorial",
+        "version" :  {
+            "plugin" : "1.0.0"
+        },
+        "type" : "System",
+        "dependencies" : []
+    }
+  ]
+}

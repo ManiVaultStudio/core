@@ -51,6 +51,9 @@ include(mv_install_dependencies_utils)
 # Helper function to handle plugin meta data
 include(mv_plugin_meta_data)
 
+# Helper function  to retrieve plugin information from a central JSON file
+include(mv_get_plugin_info)
+
 # Generate a header file that contains the EXPORT macro for public libraries
 include(GenerateExportHeader)
 
