@@ -12,6 +12,7 @@
 #include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QToolButton>
@@ -41,6 +42,16 @@ class ElidedMessageLabel : public QLabel
 public:
     explicit ElidedMessageLabel(QWidget* parent = nullptr) : QLabel(parent) {}
 
+    bool isElided() const
+    {
+        return _isElided;
+    }
+
+    void setElisionChangedCallback(const std::function<void(bool)>& callback)
+    {
+        _elisionChangedCallback = callback;
+    }
+
     void setFullText(const QString& text)
     {
         _fullText = text;
@@ -57,10 +68,21 @@ protected:
 private:
     void updateElision()
     {
-        QLabel::setText(fontMetrics().elidedText(_fullText, Qt::ElideRight, contentsRect().width()));
+        const auto elidedText = fontMetrics().elidedText(_fullText, Qt::ElideRight, contentsRect().width());
+        QLabel::setText(elidedText);
+
+        const auto isElided = elidedText != _fullText;
+        if (_isElided != isElided)
+        {
+            _isElided = isElided;
+            if (_elisionChangedCallback)
+                _elisionChangedCallback(_isElided);
+        }
     }
 
     QString _fullText;
+    std::function<void(bool)> _elisionChangedCallback;
+    bool _isElided = false;
 };
 
 }
@@ -197,6 +219,12 @@ QWidget* MessageCardAction::getWidget(QWidget* parent, const std::int32_t&)
     expandCollapseButton->setToolTip(tr("Expand message"));
     expandCollapseButton->setAccessibleName(tr("Expand message"));
     layout->addWidget(expandCollapseButton, 0, Qt::AlignVCenter);
+    compactTextLabel->setElisionChangedCallback([this, card, expandCollapseButton](const bool isElided) {
+        const auto compact = _displayMode == DisplayMode::Compact && !card->property("MessageCardExpanded").toBool();
+        const auto expandable = _displayMode == DisplayMode::Compact && (!compact || isElided);
+        card->setProperty("expandable", expandable);
+        expandCollapseButton->setVisible(expandable);
+    });
     cardLayout->addWidget(contentRow);
     cardLayout->addWidget(actionButtonsWidget, 0, Qt::AlignRight);
     connect(expandCollapseButton, &QToolButton::clicked, this, [this, card] { toggleCard(card); });
@@ -242,6 +270,7 @@ void MessageCardAction::updateWidget(QWidget* widget)
     auto* compactTextLabel = static_cast<ElidedMessageLabel*>(widget->findChild<QLabel*>(QStringLiteral("CompactTextLabel")));
     compactTextLabel->setFullText(_category.isEmpty() ? _description : QStringLiteral("%1 — %2").arg(_category, _description));
     compactTextLabel->setVisible(compact);
+    const auto expandable = _displayMode == DisplayMode::Compact && (!compact || compactTextLabel->isElided());
 
     if (auto* cardLayout = qobject_cast<QVBoxLayout*>(widget->layout()))
     {
@@ -292,7 +321,7 @@ void MessageCardAction::updateWidget(QWidget* widget)
     }
 
     actionButtonsWidget->setVisible(!_buttonActions.isEmpty());
-    expandCollapseButton->setVisible(_displayMode == DisplayMode::Compact);
+    expandCollapseButton->setVisible(expandable);
     expandCollapseButton->setArrowType(widget->property("MessageCardExpanded").toBool() ? Qt::UpArrow : Qt::DownArrow);
     expandCollapseButton->setToolTip(widget->property("MessageCardExpanded").toBool() ? tr("Collapse message") : tr("Expand message"));
     expandCollapseButton->setAccessibleName(expandCollapseButton->toolTip());
@@ -301,14 +330,14 @@ void MessageCardAction::updateWidget(QWidget* widget)
 
     widget->setStyleSheet(QStringLiteral("QFrame#MessageCard { background-color: %1; border-left: 3px solid %2; border-radius: 3px; } QFrame#MessageCard[expandable=\"true\"]:hover { background-color: rgba(%3, %4, %5, 40); } QToolButton:focus { border: 1px solid %2; border-radius: 3px; }")
         .arg(tint, color.name()).arg(color.red()).arg(color.green()).arg(color.blue()));
-    widget->setProperty("expandable", _displayMode == DisplayMode::Compact);
+    widget->setProperty("expandable", expandable);
     widget->setAccessibleDescription(QStringLiteral("%1 %2: %3").arg(severityName, _category, _description));
     widget->updateGeometry();
 }
 
 bool MessageCardAction::eventFilter(QObject* watched, QEvent* event)
 {
-    if (event->type() == QEvent::MouseButtonRelease)
+    if (event->type() == QEvent::MouseButtonRelease && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton)
     {
         auto* watchedWidget = qobject_cast<QWidget*>(watched);
         if (watchedWidget)
@@ -320,8 +349,11 @@ bool MessageCardAction::eventFilter(QObject* watched, QEvent* event)
 
                 const auto* buttonsWidget = widget->findChild<QWidget*>(QStringLiteral("ActionButtons"));
                 const auto* expandButton = widget->findChild<QToolButton*>(QStringLiteral("ExpandCollapseButton"));
-                if ((!buttonsWidget || (watchedWidget != buttonsWidget && !buttonsWidget->isAncestorOf(watchedWidget))) && watchedWidget != expandButton)
+                if (widget->property("expandable").toBool() && (!buttonsWidget || (watchedWidget != buttonsWidget && !buttonsWidget->isAncestorOf(watchedWidget))) && watchedWidget != expandButton)
+                {
                     toggleCard(widget);
+                    return true;
+                }
                 break;
             }
         }
@@ -332,7 +364,7 @@ bool MessageCardAction::eventFilter(QObject* watched, QEvent* event)
 
 void MessageCardAction::toggleCard(QWidget* widget)
 {
-    if (_displayMode != DisplayMode::Compact || !widget)
+    if (_displayMode != DisplayMode::Compact || !widget || !widget->property("expandable").toBool())
         return;
 
     widget->setProperty("MessageCardExpanded", !widget->property("MessageCardExpanded").toBool());
