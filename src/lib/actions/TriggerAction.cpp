@@ -58,6 +58,8 @@ TriggerAction::PushButtonWidget::PushButtonWidget(QWidget* parent, TriggerAction
         if (widgetFlags & WidgetFlag::Icon) {
             if ((widgetFlags & WidgetFlag::Text) == 0)
                 setText(" ");
+            else
+                setIcon(triggerAction->icon());
         }
 
         setToolTip(triggerAction->toolTip());
