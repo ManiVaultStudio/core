@@ -40,7 +40,10 @@ OptionsAction::OptionsAction(QObject* parent, const QString& title, const QStrin
     setDefaultWidgetFlags(WidgetFlag::Default);
     initialize(options, selectedOptions);
 
-    connect(&_optionsModel, &QAbstractItemModel::dataChanged, this, [this](const QModelIndex& topLeft, const QModelIndex& bottomRight, const QList<int>& roles) -> void {
+    connect(&_optionsModel, &QAbstractItemModel::dataChanged, this, [this](const QModelIndex&, const QModelIndex&, const QList<int>& roles) -> void {
+        if (!roles.isEmpty() && !roles.contains(Qt::CheckStateRole))
+            return;
+
         saveToSettings();
         emit selectedOptionsChanged(getSelectedOptions());
     });
@@ -120,6 +123,20 @@ bool OptionsAction::isOptionSelected(const QString& option) const
     return matches.first().data(Qt::CheckStateRole).toInt() == Qt::Checked;
 }
 
+void OptionsAction::setOptionEnabled(const QString& option, const bool enabled)
+{
+    if (!hasOption(option) || isOptionEnabled(option) == enabled)
+        return;
+
+    _optionsModel.setStringEnabled(option, enabled);
+    emit optionEnabledChanged(option, enabled);
+}
+
+bool OptionsAction::isOptionEnabled(const QString& option) const
+{
+    return _optionsModel.isStringEnabled(option);
+}
+
 bool OptionsAction::hasSelectedOptions() const
 {
     for (std::int32_t optionIndex = 0; optionIndex < _optionsModel.rowCount(); optionIndex++)
@@ -131,6 +148,9 @@ bool OptionsAction::hasSelectedOptions() const
 
 void OptionsAction::selectOption(const QString& option, bool unselect /*= false*/)
 {
+    if (!unselect && !isOptionEnabled(option))
+        return;
+
     const auto matches = _optionsModel.match(_optionsModel.index(0, 0), Qt::DisplayRole, option, 1, Qt::MatchExactly);
 
     if (!matches.isEmpty())
@@ -574,6 +594,7 @@ OptionsAction::CheckboxesViewWidget::CheckboxesViewWidget(QWidget* parent, Optio
     connect(_optionsAction, &OptionsAction::optionsChanged, this, &CheckboxesViewWidget::updateCheckboxes);
     connect(_optionsAction, &OptionsAction::selectedOptionsChanged, this, &CheckboxesViewWidget::updateSelection);
     connect(_optionsAction, &OptionsAction::optionToolTipsChanged, this, &CheckboxesViewWidget::updateCheckboxes);
+    connect(_optionsAction, &OptionsAction::optionEnabledChanged, this, [this](const QString&, const bool) { updateCheckboxes(); });
 
     updateCheckboxes();
 }
@@ -591,6 +612,7 @@ void OptionsAction::CheckboxesViewWidget::updateCheckboxes()
 
     for (const auto& option : _optionsAction->getOptions()) {
         auto checkBox = new QCheckBox(option, this);
+        checkBox->setEnabled(_optionsAction->isOptionEnabled(option));
         const auto optionToolTip = _optionsAction->getOptionToolTip(option);
 
         if (!optionToolTip.isEmpty())
@@ -679,6 +701,10 @@ OptionsAction::TagsViewWidget::TagLabel::TagLabel(const QString& option, const T
     }
 
     connect(_optionsAction, &OptionsAction::selectedOptionsChanged, this, &TagLabel::updateStyle);
+    connect(_optionsAction, &OptionsAction::optionEnabledChanged, this, [this](const QString& option, const bool) {
+        if (option == _option)
+            updateStyle();
+    });
     connect(&_optionsAction->getOptionsModel(), &QAbstractItemModel::dataChanged, this, [this](const QModelIndex&, const QModelIndex&, const QList<int>&) {
         QTimer::singleShot(0, this, &TagLabel::updateStyle);
     });
@@ -696,7 +722,8 @@ void OptionsAction::TagsViewWidget::TagLabel::mousePressEvent(QMouseEvent* event
     switch (_type)
     {
         case Type::Regular:
-            _optionsAction->toggleOption(_option);
+            if (_optionsAction->isOptionEnabled(_option))
+                _optionsAction->toggleOption(_option);
             break;
 
         case Type::SelectAll:
@@ -746,28 +773,35 @@ bool OptionsAction::TagsViewWidget::TagLabel::eventFilter(QObject* watched, QEve
 void OptionsAction::TagsViewWidget::TagLabel::updateStyle()
 {
     const auto isOptionSelected = _optionsAction->isOptionSelected(_option);
+    const auto isOptionEnabled = _type != Type::Regular || _optionsAction->isOptionEnabled(_option);
+
+    setEnabled(isOptionEnabled);
+    setCursor(isOptionEnabled && _type == Type::Regular ? Qt::PointingHandCursor : Qt::ArrowCursor);
 
     if (_type == Type::Regular)
     {
         const auto widgetPalette = palette();
-        const auto isHovered = underMouse() || (_configurationButton && _configurationButton->underMouse());
-        const auto unselectedColor = widgetPalette.color(QPalette::Midlight);
+        const auto isHovered = isOptionEnabled && (underMouse() || (_configurationButton && _configurationButton->underMouse()));
+        const auto paletteGroup = isOptionEnabled ? QPalette::Active : QPalette::Disabled;
+        const auto unselectedColor = widgetPalette.color(paletteGroup, QPalette::Midlight);
         auto backgroundColor = isOptionSelected ? widgetPalette.color(QPalette::Highlight) : unselectedColor;
         if (isOptionSelected && isHovered)
             backgroundColor = backgroundColor.lighter(115);
 
-        const auto textColor = widgetPalette.color(isOptionSelected ? QPalette::HighlightedText : QPalette::ButtonText);
-        const auto borderColor = isOptionSelected || isHovered ? widgetPalette.color(QPalette::Highlight) : widgetPalette.color(QPalette::Mid);
+        const auto textColor = widgetPalette.color(paletteGroup, isOptionSelected ? QPalette::HighlightedText : QPalette::ButtonText);
+        const auto borderColor = isOptionSelected || isHovered ? widgetPalette.color(paletteGroup, QPalette::Highlight) : widgetPalette.color(paletteGroup, QPalette::Mid);
 
-        const auto selectionToolTip = QString("%1 %2 selected, click to toggle").arg(_option, isOptionSelected ? "is" : "is not");
+        const auto selectionToolTip = isOptionEnabled ?
+            QString("%1 %2 selected, click to toggle").arg(_option, isOptionSelected ? "is" : "is not") :
+            QString("%1 is unavailable").arg(_option);
         const auto optionToolTip = _optionsAction->getOptionToolTip(_option);
         setToolTip(optionToolTip.isEmpty() ? selectionToolTip : QString("%1\n%2").arg(selectionToolTip, optionToolTip));
         if (_configurationButton)
         {
             const auto isGearHovered = _configurationButton->underMouse() || _configurationButton->hasFocus();
-            _configurationButton->setEnabled(isOptionSelected);
+            _configurationButton->setEnabled(isOptionEnabled && isOptionSelected);
             if (auto* opacityEffect = qobject_cast<QGraphicsOpacityEffect*>(_configurationButton->graphicsEffect()))
-                opacityEffect->setOpacity(isOptionSelected ? (isGearHovered ? 1.0 : isHovered ? 0.72 : 0.32) : isHovered ? 0.28 : 0.20);
+                opacityEffect->setOpacity(isOptionEnabled && isOptionSelected ? (isGearHovered ? 1.0 : isHovered ? 0.72 : 0.32) : isHovered ? 0.28 : 0.20);
         }
         setStyleSheet(QStringLiteral("QLabel#Tag { background-color: %1; color: %2; font-size: 90%; font-weight: normal; border: 1px solid %3; border-radius: 5px; padding: 2px 5px; }")
             .arg(getColorAsCssString(backgroundColor), getColorAsCssString(textColor), getColorAsCssString(borderColor)));

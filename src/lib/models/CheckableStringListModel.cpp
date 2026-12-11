@@ -20,8 +20,15 @@ Qt::ItemFlags CheckableStringListModel::flags(const QModelIndex& index) const
 {
     Qt::ItemFlags flags = QStringListModel::flags(index);
 
-    if (index.isValid())
+    if (index.isValid()) {
         flags |= Qt::ItemIsUserCheckable;
+
+        if (!isStringEnabled(_strings.value(index.row()))) {
+            flags &= ~Qt::ItemIsEnabled;
+            flags &= ~Qt::ItemIsEditable;
+            flags &= ~Qt::ItemIsUserCheckable;
+        }
+    }
 
     return flags;
 }
@@ -37,7 +44,11 @@ QVariant CheckableStringListModel::data(const QModelIndex& index, int role) cons
 bool CheckableStringListModel::setData(const QModelIndex& index, const QVariant& value, int role)
 {
     if (role == Qt::CheckStateRole && index.isValid()) {
+        if (!isStringEnabled(_strings.value(index.row())))
+            return false;
+
         _checkStatesList[index.row()] = value == Qt::Checked;
+        _checkedStrings = getCheckedStrings();
 
         emit dataChanged(index, index);
 
@@ -55,7 +66,42 @@ void CheckableStringListModel::setStrings(const QStringList& strings)
 
     _strings = strings;
 
+    for (auto disabledString = _disabledStrings.begin(); disabledString != _disabledStrings.end();) {
+        if (!strings.contains(*disabledString))
+            disabledString = _disabledStrings.erase(disabledString);
+        else
+            ++disabledString;
+    }
+
     setCheckedIndicesFromStrings(_checkedStrings);
+}
+
+void CheckableStringListModel::setStringEnabled(const QString& string, const bool enabled)
+{
+    const auto stringIndex = _strings.indexOf(string);
+    if (stringIndex < 0 || isStringEnabled(string) == enabled)
+        return;
+
+    auto selectionChanged = false;
+    if (enabled)
+        _disabledStrings.remove(string);
+    else {
+        _disabledStrings.insert(string);
+        selectionChanged = _checkStatesList[stringIndex];
+        _checkStatesList[stringIndex] = false;
+        _checkedStrings = getCheckedStrings();
+    }
+
+    const auto stringModelIndex = index(stringIndex, 0);
+    QList<int> changedRoles { Qt::ForegroundRole };
+    if (selectionChanged)
+        changedRoles.append(Qt::CheckStateRole);
+    emit dataChanged(stringModelIndex, stringModelIndex, changedRoles);
+}
+
+bool CheckableStringListModel::isStringEnabled(const QString& string) const
+{
+    return _strings.contains(string) && !_disabledStrings.contains(string);
 }
 
 QStringList CheckableStringListModel::getCheckedStrings() const
@@ -103,8 +149,10 @@ void CheckableStringListModel::setCheckedIndicesSet(const CheckedIndicesSet& che
 
     std::fill(_checkStatesList.begin(), _checkStatesList.end(), false);
 
-    for (const auto& checkedIndex : checkedIndicesSet)
-        _checkStatesList[checkedIndex] = true;
+    for (const auto& checkedIndex : checkedIndicesSet) {
+        if (checkedIndex >= 0 && checkedIndex < _checkStatesList.size() && isStringEnabled(_strings[checkedIndex]))
+            _checkStatesList[checkedIndex] = true;
+    }
 
     _checkedStrings = getCheckedStrings();
 
@@ -114,8 +162,6 @@ void CheckableStringListModel::setCheckedIndicesSet(const CheckedIndicesSet& che
 
 void CheckableStringListModel::setCheckedIndicesFromStrings(const QStringList& checkedStrings)
 {
-    _checkedStrings = checkedStrings;
-
     const auto checkStatesList = _checkStatesList;
 
     std::fill(_checkStatesList.begin(), _checkStatesList.end(), false);
@@ -126,8 +172,13 @@ void CheckableStringListModel::setCheckedIndicesFromStrings(const QStringList& c
         if (index < 0)
             continue;
 
+        if (!isStringEnabled(checkedString))
+            continue;
+
         _checkStatesList[index] = true;
     }
+
+    _checkedStrings = getCheckedStrings();
 
     if (checkStatesList != _checkStatesList)
         emit dataChanged(index(0, 0), index(rowCount() - 1));
@@ -135,8 +186,11 @@ void CheckableStringListModel::setCheckedIndicesFromStrings(const QStringList& c
 
 void CheckableStringListModel::invertChecks()
 {
-    for (auto& checkState : _checkStatesList)
-        checkState = !checkState;
+    for (std::int32_t stringIndex = 0; stringIndex < _checkStatesList.count(); ++stringIndex) {
+        _checkStatesList[stringIndex] = isStringEnabled(_strings[stringIndex]) && !_checkStatesList[stringIndex];
+    }
+
+    _checkedStrings = getCheckedStrings();
 
     emit dataChanged(index(0, 0), index(rowCount() - 1));
 }

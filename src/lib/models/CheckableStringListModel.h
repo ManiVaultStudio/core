@@ -6,6 +6,7 @@
 
 #include "ManiVaultGlobals.h"
 
+#include <QSet>
 #include <QStringListModel>
 
 namespace mv {
@@ -70,6 +71,12 @@ public:
      */
     void setStrings(const QStringList& strings);
 
+    /** Enables or disables selection of the named string. Unknown strings are ignored; disabling a checked string clears it. */
+    void setStringEnabled(const QString& string, bool enabled);
+
+    /** Returns whether the named string exists and can be selected. */
+    bool isStringEnabled(const QString& string) const;
+
     /**
      * Get checked strings
      * @return String list of checked items
@@ -104,9 +111,10 @@ public:
     void invertChecks();
 
 private:
-    QStringList     _checkedStrings;    /** Keeps track of the selected items by item string */
-    CheckStatesList _checkStatesList;   /** Keeps track of the selected items by item index */
-    QStringList     _strings;           /** Model strings */
+    QStringList     _checkedStrings;    /**< Keeps track of the selected items by item string. */
+    CheckStatesList _checkStatesList;   /**< Keeps track of the selected items by item index. */
+    QStringList     _strings;           /**< Strings represented by the model. */
+    QSet<QString>   _disabledStrings;   /**< Strings excluded from interactive and programmatic selection. */
 };
 
 }

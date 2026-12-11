@@ -401,6 +401,21 @@ public:
     bool isOptionSelected(const QString& option) const;
 
     /**
+     * @brief Enables or disables selection of an option across all presentations.
+     *
+     * Disabling an option clears it from the current selection and prevents
+     * subsequent interactive or programmatic selection until it is enabled.
+     * The availability state is runtime-only and is not serialized.
+     * An unknown option is ignored.
+     * @param option Option label
+     * @param enabled Whether the option can be selected
+     */
+    void setOptionEnabled(const QString& option, bool enabled);
+
+    /** Returns whether the option exists and can be selected; unknown options return false. */
+    bool isOptionEnabled(const QString& option) const;
+
+    /**
      * Get whether one or more options are selected
      * @return Boolean indicating whether one or more options are selected
      */
@@ -557,6 +572,9 @@ signals:
 
     /** Emitted after an option configuration callback is added, replaced, or removed so tag views can refresh. */
     void optionConfigurationChanged();
+
+    /** Emitted after an option's enabled state changes. */
+    void optionEnabledChanged(const QString& option, bool enabled);
 
 protected:
     CheckableStringListModel    _optionsModel;      /** Options model */
