@@ -285,12 +285,18 @@ PointsViewWidget::PointsViewWidget(QWidget* parent, const bool showDatasetContro
     _filterGroupAction.addAction(&_rowFilterAction);
     _filterGroupAction.addAction(&_columnFilterAction);
     _filterGroupAction.addAction(&_liveTableAction, mv::gui::ToggleAction::CheckBox);
-    _facadeGroupAction.setIconByName("magnifying-glass");
+    _facadeGroupAction.setIconByName("code");
+    _facadeGroupAction.setSubText(tr("Developer-only"));
     _facadeGroupAction.setShowLabels(true);
     _facadeGroupAction.setConfigurationFlag(mv::gui::WidgetAction::ConfigurationFlag::ForceCollapsedInGroup);
     _facadeGroupAction.setConfigurationFlag(mv::gui::WidgetAction::ConfigurationFlag::NoLabelInGroup);
     _facadeGroupAction.setPopupSizeHint(QSize(280, 0));
     _facadeGroupAction.setToolTip("Point-data queries provide storage-independent row and column retrieval.\n\nUse the single, range, ID-list, and row-column range actions below to exercise the Points facade.\n\nExamples are implemented in ManiVault/src/plugins/PointData/src/view/PointsViewWidget.cpp: fetchVisibleRange() demonstrates table access, while getRow(), getRowRange(), getRows(), getColumn(), getColumnRange(), getColumns(), getColumnsForRows(), and getRange() demonstrate the individual facade calls. displayQuery() shows how returned views are displayed.");
+    auto& developerModeAction = mv::settings().getDeveloperSettingsAction().getEnableDeveloperAddonsAction();
+    connect(&developerModeAction, &mv::gui::ToggleAction::toggled, this, [this, &developerModeAction] {
+        _facadeGroupAction.setVisible(developerModeAction.isChecked());
+    });
+    _facadeGroupAction.setVisible(developerModeAction.isChecked());
     _getRowGroupAction.setShowLabels(false);
     _getRowRangeGroupAction.setShowLabels(false);
     _getRowsGroupAction.setShowLabels(false);

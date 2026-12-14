@@ -18,9 +18,10 @@ DeveloperSettingsAction::DeveloperSettingsAction(QObject* parent) :
 {
     setIconByName("code");
 
-    _enableDeveloperAddonsAction.setToolTip("Enable plugin add-ons marked for developer use. Restart ManiVault Studio for this change to take effect.");
+    _enableDeveloperAddonsAction.setToolTip("Developer menus and controls update immediately. Developer-only plugins are loaded or excluded after restarting ManiVault Studio.");
     _enableDeveloperAddonsAction.setDescription(
-        "<p>Allow plugins to register add-ons marked for developer use. This is intended for development and testing; changing the setting takes effect after restarting ManiVault Studio.</p>");
+        "<p>Turning this on immediately shows developer menus and controls in plugins that are already loaded. Plugins marked for developer use are loaded only at startup, so restart ManiVault Studio to make those plugins available.</p>"
+        "<p>Turning this off immediately hides developer menus and controls. Developer-only plugins that are already loaded remain available until restart, then are excluded from the next launch.</p>");
     addAction(&_enableDeveloperAddonsAction);
 
     const auto legacyDeveloperMenuSetting = QStringLiteral("DeveloperMenu/Visible");
@@ -32,8 +33,8 @@ DeveloperSettingsAction::DeveloperSettingsAction(QObject* parent) :
     connect(&_enableDeveloperAddonsAction, &ToggleAction::toggled, this, [this](bool enabled) {
         const auto title = QStringLiteral("Restart required");
         const auto description = enabled
-            ? QStringLiteral("Developer add-ons will be loaded after restarting ManiVault Studio.")
-            : QStringLiteral("Developer add-ons will be excluded after restarting ManiVault Studio. Currently loaded developer add-ons remain available until then.");
+            ? QStringLiteral("Developer menus and controls update immediately. Developer-only plugins will be available after restarting ManiVault Studio.")
+            : QStringLiteral("Developer menus and controls update immediately. Currently loaded developer-only plugins remain available until restart and will be excluded from the next launch.");
 
         mv::help().addNotification(title, description, util::StyledIcon("code"));
     });
