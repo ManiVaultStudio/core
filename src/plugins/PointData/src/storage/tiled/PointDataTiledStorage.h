@@ -29,9 +29,10 @@ namespace mv::pointdata::tiled
  * The class exists to make access cost proportional to the requested region
  * rather than to the complete dataset. Rectangular tiles are supported so
  * callers can choose a layout appropriate for row-oriented inspection,
- * column-oriented analysis, or mixed range access. The implementation is
- * intentionally read-only at this stage; write-back and dirty-tile tracking
- * can be added without changing the descriptor and lease model. Importers may
+ * column-oriented analysis, or mixed range access. Tile views are intentionally
+ * read-only; the storage backend supports structural edits by creating a new
+ * lazy tile layout that references the prior storage. Mutable tile leases and
+ * dirty-tile tracking are not provided. Importers may
  * attach externally owned packed supertile files so tiles can be read lazily
  * and copied directly during project serialization. A caller may provide an
  * opaque lifetime owner for externally staged files; the owner is retained by
@@ -91,7 +92,7 @@ public:
     static std::shared_ptr<PointDataTiledStorage> fromDense(const char* data, std::uint64_t rows, std::uint64_t columns, std::size_t elementSize, std::size_t rowTileSize, std::size_t columnTileSize, ProgressCallback progress = {});
 
     /**
-     * Creates read-only tiled storage whose tiles are generated only when accessed.
+     * Creates tiled storage whose generated tiles are loaded only when accessed.
      *
      * The generator must return row-major bytes matching the descriptor's
      * extent and element size. It is invoked on cache misses and may therefore

@@ -123,6 +123,42 @@ public:
         throw std::logic_error("Point-data storage does not support range mutation");
     }
 
+    /** Appends rows from a typed row-major view when supported. */
+    virtual void appendPoints(const PointDataAccessView&)
+    {
+        throw std::logic_error("Point-data storage does not support appending points");
+    }
+
+    /** Inserts rows from a typed row-major view at pointIndex when supported. */
+    virtual void insertPoints(std::uint64_t, const PointDataAccessView&)
+    {
+        throw std::logic_error("Point-data storage does not support inserting points");
+    }
+
+    /** Removes pointCount rows starting at firstPoint when supported. */
+    virtual void removePoints(std::uint64_t, std::uint64_t)
+    {
+        throw std::logic_error("Point-data storage does not support removing points");
+    }
+
+    /** Appends columns from a typed row-major view when supported. */
+    virtual void appendDimensions(const PointDataAccessView&)
+    {
+        throw std::logic_error("Point-data storage does not support appending dimensions");
+    }
+
+    /** Inserts columns from a typed row-major view at dimensionIndex when supported. */
+    virtual void insertDimensions(std::uint64_t, const PointDataAccessView&)
+    {
+        throw std::logic_error("Point-data storage does not support inserting dimensions");
+    }
+
+    /** Removes dimensionCount columns starting at firstDimension when supported. */
+    virtual void removeDimensions(std::uint64_t, std::uint64_t)
+    {
+        throw std::logic_error("Point-data storage does not support removing dimensions");
+    }
+
     /** Materializes the complete matrix into a row-major destination buffer and reports normalized progress when requested. */
     virtual void materialize(char* destination, StorageBackendProgressCallback progress = {}) const = 0;
 };

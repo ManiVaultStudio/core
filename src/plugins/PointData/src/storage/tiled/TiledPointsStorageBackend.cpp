@@ -199,6 +199,202 @@ std::shared_ptr<QByteArray> loadRangeBytes(const TiledPointsStorageBackend::Rang
     return bytes;
 }
 
+struct AxisSegment
+{
+    std::uint64_t outputOffset = 0;
+    std::uint64_t count = 0;
+    std::uint64_t sourceOffset = 0;
+    bool inserted = false;
+};
+
+void validateMatrixExtent(const std::uint64_t rows, const std::uint64_t columns, const std::size_t elementSize)
+{
+    if (rows != 0 && columns > std::numeric_limits<std::uint64_t>::max() / rows)
+        throw std::overflow_error("Point-data matrix dimensions exceed the supported element count");
+
+    const auto elementCount = rows * columns;
+    if (elementSize != 0 && elementCount > std::numeric_limits<std::uint64_t>::max() / elementSize)
+        throw std::overflow_error("Point-data matrix exceeds the supported byte size");
+}
+
+std::vector<AxisSegment> makeAxisSegments(const std::uint64_t outputOffset, const std::uint64_t count, const std::uint64_t position, const std::uint64_t editCount, const bool inserting, const bool editedAxis)
+{
+    if (!editedAxis)
+        return { { outputOffset, count, outputOffset, false } };
+
+    std::vector<AxisSegment> segments;
+    const auto outputEnd = outputOffset + count;
+    auto cursor = outputOffset;
+
+    while (cursor < outputEnd)
+    {
+        const auto insertedEnd = position + editCount;
+        const auto isInserted = inserting && cursor >= position && cursor < insertedEnd;
+        std::uint64_t segmentEnd = outputEnd;
+        std::uint64_t sourceOffset = cursor;
+
+        if (isInserted)
+        {
+            segmentEnd = std::min(outputEnd, insertedEnd);
+            sourceOffset = cursor - position;
+        }
+        else if (cursor < position)
+        {
+            segmentEnd = std::min(outputEnd, position);
+        }
+        else if (inserting)
+        {
+            sourceOffset = cursor - editCount;
+        }
+        else
+        {
+            sourceOffset = cursor + editCount;
+        }
+
+        segments.push_back({ cursor - outputOffset, segmentEnd - cursor, sourceOffset, isInserted });
+        cursor = segmentEnd;
+    }
+
+    return segments;
+}
+
+void copyStorageRange(const std::shared_ptr<mv::pointdata::tiled::PointDataTiledStorage>& storage, const TiledPointsStorageBackend::RangeLoader& rangeLoader, const std::uint64_t sourceRow, const std::uint64_t rowCount, const std::uint64_t sourceColumn, const std::uint64_t columnCount, QByteArray& destination, const std::uint64_t destinationColumns, const std::uint64_t destinationRow, const std::uint64_t destinationColumn)
+{
+    if (rowCount == 0 || columnCount == 0)
+        return;
+
+    const auto elementSize = storage->elementSize();
+    const auto destinationRowBytes = destinationColumns * elementSize;
+
+    if (rangeLoader)
+    {
+        const auto bytes = loadRangeBytes(rangeLoader, sourceRow, rowCount, sourceColumn, columnCount, elementSize);
+        const auto sourceRowBytes = columnCount * elementSize;
+        for (std::uint64_t row = 0; row < rowCount; ++row)
+        {
+            const auto destinationOffset = (destinationRow + row) * destinationRowBytes + destinationColumn * elementSize;
+            std::memcpy(destination.data() + destinationOffset, bytes->constData() + row * sourceRowBytes, static_cast<std::size_t>(sourceRowBytes));
+        }
+        return;
+    }
+
+    const auto sourceRowEnd = sourceRow + rowCount;
+    const auto sourceColumnEnd = sourceColumn + columnCount;
+    auto currentRow = sourceRow;
+
+    while (currentRow < sourceRowEnd)
+    {
+        const auto tileRow = currentRow / storage->rowTileSize();
+        const auto tile = storage->acquire(tileRow, sourceColumn / storage->columnTileSize());
+        if (!tile)
+            throw std::runtime_error("Unable to load tiled point-data payload for structural mutation");
+
+        const auto rowsInTile = std::min(sourceRowEnd - currentRow, tile.rowOffset() + tile.rows() - currentRow);
+        auto currentColumn = sourceColumn;
+
+        while (currentColumn < sourceColumnEnd)
+        {
+            const auto sourceTile = currentColumn / storage->columnTileSize() == tile.columnOffset() / storage->columnTileSize()
+                ? tile
+                : storage->acquire(tileRow, currentColumn / storage->columnTileSize());
+            if (!sourceTile)
+                throw std::runtime_error("Unable to load tiled point-data payload for structural mutation");
+
+            const auto columnsInTile = std::min(sourceColumnEnd - currentColumn, sourceTile.columnOffset() + sourceTile.columns() - currentColumn);
+            for (std::uint64_t row = 0; row < rowsInTile; ++row)
+            {
+                const auto sourceOffset = ((currentRow + row - sourceTile.rowOffset()) * sourceTile.columns() + currentColumn - sourceTile.columnOffset()) * elementSize;
+                const auto destinationOffset = (destinationRow + currentRow - sourceRow + row) * destinationRowBytes + (destinationColumn + currentColumn - sourceColumn) * elementSize;
+                std::memcpy(destination.data() + destinationOffset, static_cast<const char*>(sourceTile.data()) + sourceOffset, static_cast<std::size_t>(columnsInTile * elementSize));
+            }
+
+            currentColumn += columnsInTile;
+        }
+
+        currentRow += rowsInTile;
+    }
+}
+
+QByteArray copyMutationInput(const PointDataAccessView& values, const std::uint32_t elementTypeIndex, const std::size_t elementSize)
+{
+    if (values.elementTypeIndex != elementTypeIndex || values.elementSizeBytes != elementSize)
+        throw std::invalid_argument("Point-data mutation view element type does not match the stored data");
+    if (elementSize == 0 || (values.columns != 0 && values.columns > std::numeric_limits<std::uint64_t>::max() / elementSize))
+        throw std::overflow_error("Point-data mutation view row is too large");
+
+    const auto rowBytes = values.columns * elementSize;
+    if ((values.rows != 0 && values.rowStrideBytes < rowBytes) || (values.rows != 0 && values.columns != 0 && values.data == nullptr))
+        throw std::invalid_argument("Point-data mutation view has an invalid layout");
+    if (values.rows != 0 && rowBytes > static_cast<std::uint64_t>(std::numeric_limits<qsizetype>::max()) / values.rows)
+        throw std::overflow_error("Point-data mutation view exceeds the supported size");
+
+    QByteArray copy(static_cast<qsizetype>(values.rows * rowBytes), Qt::Uninitialized);
+    for (std::uint64_t row = 0; row < values.rows; ++row)
+        std::memcpy(copy.data() + row * rowBytes, values.rowData(row), static_cast<std::size_t>(rowBytes));
+    return copy;
+}
+
+std::shared_ptr<mv::pointdata::tiled::PointDataTiledStorage> createEditedStorage(const std::shared_ptr<mv::pointdata::tiled::PointDataTiledStorage>& sourceStorage, const TiledPointsStorageBackend::RangeLoader& rangeLoader, const bool editPoints, const bool inserting, const std::uint64_t position, const std::uint64_t count, QByteArray insertedData)
+{
+    if (!sourceStorage)
+        throw std::logic_error("Tiled point-data storage is unavailable for structural mutation");
+
+    const auto sourceRows = sourceStorage->rows();
+    const auto sourceColumns = sourceStorage->columns();
+    const auto resultRows = editPoints ? (inserting ? sourceRows + count : sourceRows - count) : sourceRows;
+    const auto resultColumns = editPoints ? sourceColumns : (inserting ? sourceColumns + count : sourceColumns - count);
+    const auto elementSize = sourceStorage->elementSize();
+    validateMatrixExtent(resultRows, resultColumns, elementSize);
+    const auto tileRows = resultRows / sourceStorage->rowTileSize() + (resultRows % sourceStorage->rowTileSize() != 0);
+    const auto tileColumns = resultColumns / sourceStorage->columnTileSize() + (resultColumns % sourceStorage->columnTileSize() != 0);
+    if (tileColumns != 0 && tileRows > std::numeric_limits<std::size_t>::max() / tileColumns)
+        throw std::overflow_error("Point-data tile index exceeds the process address space");
+
+    const auto generator = [sourceStorage, rangeLoader, editPoints, inserting, position, count, insertedData = std::move(insertedData), sourceColumns, elementSize](const mv::pointdata::tiled::TileDescriptor& descriptor) {
+        if (descriptor.rows != 0 && descriptor.columns > std::numeric_limits<std::size_t>::max() / descriptor.rows / elementSize)
+            throw std::overflow_error("Generated point-data tile exceeds the process address space");
+        const auto tileBytes = descriptor.rows * descriptor.columns * elementSize;
+        if (tileBytes > static_cast<std::uint64_t>(std::numeric_limits<qsizetype>::max()))
+            throw std::overflow_error("Generated point-data tile exceeds the supported size");
+
+        QByteArray payload(static_cast<qsizetype>(tileBytes), Qt::Uninitialized);
+        const auto rowSegments = makeAxisSegments(descriptor.rowOffset, descriptor.rows, position, count, inserting, editPoints);
+        const auto columnSegments = makeAxisSegments(descriptor.columnOffset, descriptor.columns, position, count, inserting, !editPoints);
+
+        for (const auto& rowSegment : rowSegments)
+        {
+            for (const auto& columnSegment : columnSegments)
+            {
+                if (rowSegment.inserted || columnSegment.inserted)
+                {
+                    const auto inputColumns = editPoints ? sourceColumns : count;
+                    for (std::uint64_t row = 0; row < rowSegment.count; ++row)
+                    {
+                        const auto sourceInputRow = rowSegment.sourceOffset + row;
+                        const auto sourceInputColumn = columnSegment.sourceOffset;
+                        const auto destinationOffset = ((rowSegment.outputOffset + row) * descriptor.columns + columnSegment.outputOffset) * elementSize;
+                        const auto sourceOffset = (sourceInputRow * inputColumns + sourceInputColumn) * elementSize;
+                        std::memcpy(payload.data() + destinationOffset, insertedData.constData() + sourceOffset, static_cast<std::size_t>(columnSegment.count * elementSize));
+                    }
+                    continue;
+                }
+
+                copyStorageRange(sourceStorage, rangeLoader, rowSegment.sourceOffset, rowSegment.count, columnSegment.sourceOffset, columnSegment.count, payload, descriptor.columns, rowSegment.outputOffset, columnSegment.outputOffset);
+            }
+        }
+
+        return payload;
+    };
+
+    auto editedStorage = mv::pointdata::tiled::PointDataTiledStorage::fromGenerator(resultRows, resultColumns, elementSize, sourceStorage->rowTileSize(), sourceStorage->columnTileSize(), generator);
+    editedStorage->setCacheCapacity(sourceStorage->cacheCapacity());
+    editedStorage->setCacheCapacityBytes(sourceStorage->cacheCapacityBytes());
+    editedStorage->setPackedTiles(sourceStorage->packedTiles(), sourceStorage->superTileRows(), sourceStorage->superTileColumns());
+    editedStorage->setSerializationCodecName(sourceStorage->serializationCodecName());
+    editedStorage->setLoaderThreadSafe(true);
+    return editedStorage;
+}
+
 void visitSelectedColumns(const mv::pointdata::tiled::PointDataTiledStorage& storage, const std::uint32_t elementTypeIndex, const std::vector<std::uint64_t>& columnIds, const std::vector<std::uint64_t>* selectedRows, const PointDataAccessVisitor& visitor, FetchTiming* timing = nullptr)
 {
     if (!visitor)
@@ -839,6 +1035,92 @@ void TiledPointsStorageBackend::visitRange(const std::uint64_t firstRow, const s
 float TiledPointsStorageBackend::getValueAt(const std::uint64_t flatIndex) const
 {
     return _storage ? _storage->valueAt(flatIndex, _elementTypeIndex) : 0.0f;
+}
+
+void TiledPointsStorageBackend::appendPoints(const PointDataAccessView& values)
+{
+    if (!_storage)
+        throw std::logic_error("Tiled point-data storage is unavailable for structural mutation");
+
+    insertPoints(_storage->rows(), values);
+}
+
+void TiledPointsStorageBackend::insertPoints(const std::uint64_t pointIndex, const PointDataAccessView& values)
+{
+    if (!_storage)
+        throw std::logic_error("Tiled point-data storage is unavailable for structural mutation");
+    if (pointIndex > _storage->rows())
+        throw std::out_of_range("Point-data insertion index is out of bounds");
+    if (values.columns != _storage->columns())
+        throw std::invalid_argument("Inserted point rows must contain every existing dimension");
+    if (_storage->columns() == 0 && values.rows != 0)
+        throw std::invalid_argument("Cannot insert points into a matrix with no dimensions");
+    if (values.rows > std::numeric_limits<std::uint64_t>::max() - _storage->rows())
+        throw std::overflow_error("Point-data row count exceeds the supported range");
+    validateMatrixExtent(_storage->rows() + values.rows, _storage->columns(), _storage->elementSize());
+
+    auto insertedData = copyMutationInput(values, _elementTypeIndex, _storage->elementSize());
+    if (values.rows == 0)
+        return;
+
+    _storage = createEditedStorage(_storage, _rangeLoader, true, true, pointIndex, values.rows, std::move(insertedData));
+    _rangeLoader = {};
+}
+
+void TiledPointsStorageBackend::removePoints(const std::uint64_t firstPoint, const std::uint64_t pointCount)
+{
+    if (!_storage)
+        throw std::logic_error("Tiled point-data storage is unavailable for structural mutation");
+    if (firstPoint > _storage->rows() || pointCount > _storage->rows() - firstPoint)
+        throw std::out_of_range("Point-data removal range is out of bounds");
+    if (pointCount == 0)
+        return;
+
+    _storage = createEditedStorage(_storage, _rangeLoader, true, false, firstPoint, pointCount, {});
+    _rangeLoader = {};
+}
+
+void TiledPointsStorageBackend::appendDimensions(const PointDataAccessView& values)
+{
+    if (!_storage)
+        throw std::logic_error("Tiled point-data storage is unavailable for structural mutation");
+
+    insertDimensions(_storage->columns(), values);
+}
+
+void TiledPointsStorageBackend::insertDimensions(const std::uint64_t dimensionIndex, const PointDataAccessView& values)
+{
+    if (!_storage)
+        throw std::logic_error("Tiled point-data storage is unavailable for structural mutation");
+    if (dimensionIndex > _storage->columns())
+        throw std::out_of_range("Point-data dimension insertion index is out of bounds");
+    if (values.rows != _storage->rows())
+        throw std::invalid_argument("Inserted dimensions must contain one value for every existing point");
+    if (values.columns > std::numeric_limits<std::uint64_t>::max() - _storage->columns())
+        throw std::overflow_error("Point-data dimension count exceeds the supported range");
+    validateMatrixExtent(_storage->rows(), _storage->columns() + values.columns, _storage->elementSize());
+
+    auto insertedData = copyMutationInput(values, _elementTypeIndex, _storage->elementSize());
+    if (values.columns == 0)
+        return;
+
+    _storage = createEditedStorage(_storage, _rangeLoader, false, true, dimensionIndex, values.columns, std::move(insertedData));
+    _rangeLoader = {};
+}
+
+void TiledPointsStorageBackend::removeDimensions(const std::uint64_t firstDimension, const std::uint64_t dimensionCount)
+{
+    if (!_storage)
+        throw std::logic_error("Tiled point-data storage is unavailable for structural mutation");
+    if (firstDimension > _storage->columns() || dimensionCount > _storage->columns() - firstDimension)
+        throw std::out_of_range("Point-data dimension removal range is out of bounds");
+    if (dimensionCount == _storage->columns() && _storage->rows() != 0)
+        throw std::invalid_argument("Cannot remove every dimension while point rows remain");
+    if (dimensionCount == 0)
+        return;
+
+    _storage = createEditedStorage(_storage, _rangeLoader, false, false, firstDimension, dimensionCount, {});
+    _rangeLoader = {};
 }
 
 void TiledPointsStorageBackend::materialize(char* destination, StorageBackendProgressCallback progress) const

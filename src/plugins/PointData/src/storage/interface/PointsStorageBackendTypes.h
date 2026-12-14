@@ -23,7 +23,7 @@ inline constexpr std::size_t defaultTileCacheCapacityBytes = 512U * 1024U * 1024
 enum class StorageBackendType
 {
     Dense,   /**< Fully materialized dense point-data vectors. */
-    Tiled,   /**< Read-only rectangular tiles loaded on demand. */
+    Tiled,   /**< Rectangular tiles loaded on demand with structural edits. */
     Sparse   /**< Read-only compressed sparse point data. */
 };
 
@@ -82,7 +82,8 @@ enum class StorageBackendCapability : std::uint32_t
     RangeAccess    = 1u << 1,  /**< Rectangular ranges can be visited. */
     Lazy           = 1u << 2,  /**< Data may be loaded or decoded on demand. */
     Writable       = 1u << 3,  /**< The backend supports mutation without materialization. */
-    Materializable = 1u << 4   /**< The backend can be converted to dense storage. */
+    Materializable = 1u << 4,  /**< The backend can be converted to dense storage. */
+    StructuralMutation = 1u << 5 /**< The backend supports inserting, appending, and removing matrix rows or columns. */
 };
 
 using StorageBackendCapabilities = std::uint32_t;
@@ -174,7 +175,7 @@ constexpr StorageBackendCapabilities getStorageBackendCapabilities(const Storage
             return StorageBackendCapability::RandomAccess | StorageBackendCapability::RangeAccess | StorageBackendCapability::Writable | StorageBackendCapability::Materializable;
 
         case StorageBackendType::Tiled:
-            return StorageBackendCapability::RandomAccess | StorageBackendCapability::RangeAccess | StorageBackendCapability::Lazy | StorageBackendCapability::Materializable;
+            return StorageBackendCapability::RandomAccess | StorageBackendCapability::RangeAccess | StorageBackendCapability::Lazy | StorageBackendCapability::Materializable | StorageBackendCapability::StructuralMutation;
 
         case StorageBackendType::Sparse:
             return StorageBackendCapability::RandomAccess | StorageBackendCapability::RangeAccess | StorageBackendCapability::Materializable;

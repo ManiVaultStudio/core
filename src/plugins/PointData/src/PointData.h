@@ -358,6 +358,29 @@ public:
     /** Visits a rectangular row and column range without materializing the complete dataset. */
     void visitRange(std::uint64_t firstRow, std::uint64_t rowCount, std::uint64_t firstColumn, std::uint64_t columnCount, const PointDataAccessVisitor& visitor) const;
 
+    /**
+     * Appends point rows from a typed row-major view when the backend supports structural mutation.
+     * The backend copies the view data before this call returns.
+     * @throws std::invalid_argument If the view's dimension count or element type is invalid.
+     * @throws std::logic_error If the backend does not support structural mutation.
+     */
+    void appendPoints(const PointDataAccessView& values);
+
+    /** Inserts point rows from a typed row-major view at the requested index. */
+    void insertPoints(std::uint64_t pointIndex, const PointDataAccessView& values);
+
+    /** Removes pointCount point rows starting at firstPoint. */
+    void removePoints(std::uint64_t firstPoint, std::uint64_t pointCount);
+
+    /** Appends dimension columns and optional names from a typed row-major view. Empty names are generated when omitted. */
+    void appendDimensions(const PointDataAccessView& values, const std::vector<QString>& dimensionNames = {});
+
+    /** Inserts dimension columns and optional names at the requested index. */
+    void insertDimensions(std::uint64_t dimensionIndex, const PointDataAccessView& values, const std::vector<QString>& dimensionNames = {});
+
+    /** Removes dimensionCount dimension columns starting at firstDimension. */
+    void removeDimensions(std::uint64_t firstDimension, std::uint64_t dimensionCount);
+
     /** Sets a contiguous row range from a typed row-major view when the backend supports range writes. */
     void setRows(std::uint64_t firstRow, std::uint64_t rowCount, const PointDataAccessView& values);
 
@@ -765,15 +788,15 @@ private: // Sparse data, experimental
  *
  * Points is the public dataset-level facade for PointData. It represents a
  * complete point set or a subset selected by source indices. The facade keeps
- * consumers independent of whether its data uses dense vectors or read-only
- * tiled storage and translates logical row IDs for subsets.
+ * consumers independent of whether its data uses dense vectors or lazy tiled
+ * storage and translates logical row IDs for subsets.
  *
  * The tiled and visitor APIs are intentionally exposed here first as an
  * experimental storage-neutral access layer. Consumers should use these
  * functions instead of reaching through the dataset to its PointData object.
  * Returned views are read-only and retain their payload through their lifetime
- * token; legacy raw-pointer and mutation paths preserve their existing dense
- * materialization behavior.
+ * token; structural edits use backend capabilities, while legacy raw-pointer
+ * and element-level mutation paths preserve their existing dense materialization behavior.
  *
  * @author Thomas Kroes
  */
@@ -1102,6 +1125,24 @@ public:
 
     /** Visits a rectangular range of logical rows and columns without full materialization. */
     void visitRange(std::uint64_t firstRow, std::uint64_t rowCount, std::uint64_t firstColumn, std::uint64_t columnCount, const PointDataAccessVisitor& visitor) const;
+
+    /** Appends point rows from a typed row-major view on a full dataset. */
+    void appendPoints(const PointDataAccessView& values);
+
+    /** Inserts point rows from a typed row-major view at the requested index on a full dataset. */
+    void insertPoints(std::uint64_t pointIndex, const PointDataAccessView& values);
+
+    /** Removes pointCount point rows starting at firstPoint on a full dataset. */
+    void removePoints(std::uint64_t firstPoint, std::uint64_t pointCount);
+
+    /** Appends dimension columns and optional names from a typed row-major view. */
+    void appendDimensions(const PointDataAccessView& values, const std::vector<QString>& dimensionNames = {});
+
+    /** Inserts dimension columns and optional names at the requested index. */
+    void insertDimensions(std::uint64_t dimensionIndex, const PointDataAccessView& values, const std::vector<QString>& dimensionNames = {});
+
+    /** Removes dimensionCount dimension columns starting at firstDimension. */
+    void removeDimensions(std::uint64_t firstDimension, std::uint64_t dimensionCount);
 
     /** Sets a contiguous logical row range from a typed row-major view when supported. */
     void setRows(std::uint64_t firstRow, std::uint64_t rowCount, const PointDataAccessView& values);

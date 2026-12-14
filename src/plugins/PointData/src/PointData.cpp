@@ -21,6 +21,7 @@
 #include <Application.h>
 #include <Project.h>
 #include <ProjectCompressionAction.h>
+#include <models/DatasetsListModel.h>
 
 #include <actions/GroupAction.h>
 #include <event/Event.h>
@@ -65,6 +66,136 @@ using namespace mv::workflow;
 
 namespace
 {
+    void validateStructuralMutationView(const PointDataAccessView& view, const std::uint64_t expectedRows, const std::uint64_t expectedColumns, const std::uint32_t elementTypeIndex, const std::size_t elementSize)
+    {
+        if (view.rows != expectedRows || view.columns != expectedColumns || view.elementTypeIndex != elementTypeIndex || view.elementSizeBytes != elementSize)
+            throw std::invalid_argument("Point-data mutation view shape or element type does not match the destination");
+        if (elementSize == 0 || (expectedColumns != 0 && expectedColumns > std::numeric_limits<std::uint64_t>::max() / elementSize))
+            throw std::overflow_error("Point-data mutation view row is too large");
+
+        const auto rowBytes = expectedColumns * elementSize;
+        if ((expectedRows != 0 && view.rowStrideBytes < rowBytes) || (expectedRows != 0 && expectedColumns != 0 && view.data == nullptr))
+            throw std::invalid_argument("Point-data mutation view has an invalid layout");
+        if (expectedRows != 0 && rowBytes > std::numeric_limits<std::uint64_t>::max() / expectedRows)
+            throw std::overflow_error("Point-data mutation view exceeds the supported size");
+    }
+
+    std::vector<QString> prepareDimensionNamesForInsertion(const std::vector<QString>& currentNames, const std::uint64_t currentDimensionCount, const std::uint64_t insertionIndex, const std::vector<QString>& insertedNames, const std::uint64_t insertedDimensionCount)
+    {
+        if (!insertedNames.empty() && insertedNames.size() != insertedDimensionCount)
+            throw std::invalid_argument("The number of supplied dimension names does not match the inserted dimensions");
+        if (insertedDimensionCount > std::numeric_limits<std::size_t>::max() || currentDimensionCount > std::numeric_limits<std::size_t>::max() - static_cast<std::size_t>(insertedDimensionCount))
+            throw std::overflow_error("Point-data dimension-name list exceeds the supported size");
+
+        auto names = currentNames;
+        names.resize(static_cast<std::size_t>(currentDimensionCount));
+
+        auto usedNames = names;
+        const auto makeUniqueDefaultName = [&usedNames](std::uint64_t& nextDefaultIndex) {
+            QString candidate;
+            do
+            {
+                candidate = QString("Dim %1").arg(static_cast<qulonglong>(nextDefaultIndex++));
+            }
+            while (std::find(usedNames.begin(), usedNames.end(), candidate) != usedNames.end());
+            return candidate;
+        };
+
+        std::uint64_t nextDefaultIndex = 1;
+        for (auto& name : names)
+        {
+            if (name.isEmpty())
+                name = makeUniqueDefaultName(nextDefaultIndex);
+        }
+
+        std::vector<QString> namesToInsert;
+        namesToInsert.reserve(static_cast<std::size_t>(insertedDimensionCount));
+        for (std::uint64_t index = 0; index < insertedDimensionCount; ++index)
+        {
+            auto name = insertedNames.empty() ? QString() : insertedNames[static_cast<std::size_t>(index)];
+            if (name.isEmpty())
+                name = makeUniqueDefaultName(nextDefaultIndex);
+            namesToInsert.push_back(std::move(name));
+            usedNames.push_back(namesToInsert.back());
+        }
+
+        names.insert(names.begin() + static_cast<std::ptrdiff_t>(insertionIndex), namesToInsert.begin(), namesToInsert.end());
+        return names;
+    }
+
+    struct PointIndexUpdate
+    {
+        Points* points = nullptr;
+        std::vector<std::uint32_t> indices;
+        bool isSelection = false;
+    };
+
+    std::vector<PointIndexUpdate> preparePointIndexUpdates(const Points& source, const std::uint64_t position, const std::uint64_t count, const bool inserting)
+    {
+        std::vector<PointIndexUpdate> updates;
+        const auto sourceRawDataName = source.getRawDataName();
+        if (sourceRawDataName.isEmpty() || count == 0)
+            return updates;
+
+        const auto addUpdate = [&updates, &source, &sourceRawDataName, position, count, inserting](Points* points, const bool isSelection) {
+            if (!points || points == &source || points->getRawDataName() != sourceRawDataName)
+                return;
+
+            const auto existing = std::find_if(updates.begin(), updates.end(), [points](const PointIndexUpdate& update) { return update.points == points; });
+            if (existing != updates.end())
+            {
+                existing->isSelection = existing->isSelection || isSelection;
+                return;
+            }
+
+            PointIndexUpdate update;
+            update.points = points;
+            update.isSelection = isSelection;
+            update.indices.reserve(points->indices.size());
+            const auto removedEnd = position + count;
+            for (auto index : points->indices)
+            {
+                if (inserting)
+                {
+                    if (index >= position)
+                    {
+                        if (count > std::numeric_limits<std::uint32_t>::max() - index)
+                            throw std::overflow_error("Point-data insertion would exceed subset index capacity");
+                        index += static_cast<std::uint32_t>(count);
+                    }
+                    update.indices.push_back(index);
+                }
+                else if (index < position)
+                {
+                    update.indices.push_back(index);
+                }
+                else if (index >= removedEnd)
+                {
+                    update.indices.push_back(static_cast<std::uint32_t>(index - count));
+                }
+            }
+
+            if (update.indices != points->indices)
+                updates.push_back(std::move(update));
+        };
+
+        for (const auto& dataset : mv::data().getDatasetsListModel().getDatasets())
+        {
+            if (!dataset.isValid() || dataset->getDataType() != source.getDataType())
+                continue;
+
+            auto* points = dataset.get<Points>();
+            if (points && points != &source && !points->isFull())
+                addUpdate(points, false);
+        }
+
+        const auto selection = source.getSelection<Points>();
+        if (selection.isValid())
+            addUpdate(selection.get(), true);
+
+        return updates;
+    }
+
     SharedCodec createTiledStorageCodec(const QString& codecName, const int compressionLevel)
     {
         auto* project = mv::projects().getCurrentProject();
@@ -1168,6 +1299,96 @@ void PointData::visitRange(const std::uint64_t firstRow, const std::uint64_t row
 {
     if (_storageBackend)
         _storageBackend->visitRange(firstRow, rowCount, firstColumn, columnCount, visitor);
+}
+
+void PointData::appendPoints(const PointDataAccessView& values)
+{
+    const auto dataLock = lockData();
+    insertPoints(getNumPoints(), values);
+}
+
+void PointData::insertPoints(const std::uint64_t pointIndex, const PointDataAccessView& values)
+{
+    const auto dataLock = lockData();
+    if (!_storageBackend)
+        throw std::logic_error("Point-data storage backend is unavailable");
+
+    const auto numPoints = _storageBackend->getNumPoints();
+    const auto numDimensions = _storageBackend->getNumDimensions();
+    if (pointIndex > numPoints)
+        throw std::out_of_range("Point-data insertion index is out of bounds");
+    validateStructuralMutationView(values, values.rows, numDimensions, _storageBackend->getElementTypeIndex(), _storageBackend->getElementSize());
+
+    if (values.rows == 0)
+        return;
+    _storageBackend->insertPoints(pointIndex, values);
+    _numRows = _storageBackend->getNumPoints();
+}
+
+void PointData::removePoints(const std::uint64_t firstPoint, const std::uint64_t pointCount)
+{
+    const auto dataLock = lockData();
+    if (!_storageBackend)
+        throw std::logic_error("Point-data storage backend is unavailable");
+
+    const auto numPoints = _storageBackend->getNumPoints();
+    if (firstPoint > numPoints || pointCount > numPoints - firstPoint)
+        throw std::out_of_range("Point-data removal range is out of bounds");
+    if (pointCount == 0)
+        return;
+
+    _storageBackend->removePoints(firstPoint, pointCount);
+    _numRows = _storageBackend->getNumPoints();
+}
+
+void PointData::appendDimensions(const PointDataAccessView& values, const std::vector<QString>& dimensionNames)
+{
+    const auto dataLock = lockData();
+    insertDimensions(getNumDimensions(), values, dimensionNames);
+}
+
+void PointData::insertDimensions(const std::uint64_t dimensionIndex, const PointDataAccessView& values, const std::vector<QString>& dimensionNames)
+{
+    const auto dataLock = lockData();
+    if (!_storageBackend)
+        throw std::logic_error("Point-data storage backend is unavailable");
+
+    const auto numPoints = _storageBackend->getNumPoints();
+    const auto numDimensions = _storageBackend->getNumDimensions();
+    if (dimensionIndex > numDimensions)
+        throw std::out_of_range("Point-data dimension insertion index is out of bounds");
+    validateStructuralMutationView(values, numPoints, values.columns, _storageBackend->getElementTypeIndex(), _storageBackend->getElementSize());
+    const auto updatedDimensionNames = prepareDimensionNamesForInsertion(_dimNames, numDimensions, dimensionIndex, dimensionNames, values.columns);
+
+    if (values.columns == 0)
+        return;
+    _storageBackend->insertDimensions(dimensionIndex, values);
+    _numDimensions = _storageBackend->getNumDimensions();
+    _numRows = _storageBackend->getNumPoints();
+    _dimNames = updatedDimensionNames;
+}
+
+void PointData::removeDimensions(const std::uint64_t firstDimension, const std::uint64_t dimensionCount)
+{
+    const auto dataLock = lockData();
+    if (!_storageBackend)
+        throw std::logic_error("Point-data storage backend is unavailable");
+
+    const auto numDimensions = _storageBackend->getNumDimensions();
+    const auto numPoints = _storageBackend->getNumPoints();
+    if (firstDimension > numDimensions || dimensionCount > numDimensions - firstDimension)
+        throw std::out_of_range("Point-data dimension removal range is out of bounds");
+    if (dimensionCount == numDimensions && numPoints != 0)
+        throw std::invalid_argument("Cannot remove every dimension while point rows remain");
+    if (dimensionCount == 0)
+        return;
+
+    auto updatedDimensionNames = prepareDimensionNamesForInsertion(_dimNames, numDimensions, 0, {}, 0);
+    updatedDimensionNames.erase(updatedDimensionNames.begin() + static_cast<std::ptrdiff_t>(firstDimension), updatedDimensionNames.begin() + static_cast<std::ptrdiff_t>(firstDimension + dimensionCount));
+    _storageBackend->removeDimensions(firstDimension, dimensionCount);
+    _numDimensions = _storageBackend->getNumDimensions();
+    _numRows = _storageBackend->getNumPoints();
+    _dimNames = std::move(updatedDimensionNames);
 }
 
 void PointData::setRows(const std::uint64_t firstRow, const std::uint64_t rowCount, const PointDataAccessView& values)
@@ -2332,6 +2553,101 @@ void Points::visitRange(const std::uint64_t firstRow, const std::uint64_t rowCou
         rowIds.push_back(indices[static_cast<std::size_t>(row)]);
 
     rawPointData->visitColumns(firstColumn, columnCount, rowIds, visitor);
+}
+
+void Points::appendPoints(const PointDataAccessView& values)
+{
+    if (!isFull())
+        throw std::logic_error("Point-data structural mutation is unavailable for subset datasets");
+    if (values.rows == 0)
+        return;
+
+    getRawData<PointData>()->appendPoints(values);
+    mv::events().notifyDatasetDataChanged(this);
+}
+
+void Points::insertPoints(const std::uint64_t pointIndex, const PointDataAccessView& values)
+{
+    if (!isFull())
+        throw std::logic_error("Point-data structural mutation is unavailable for subset datasets");
+    if (pointIndex > getNumPoints())
+        throw std::out_of_range("Point-data insertion index is out of bounds");
+    if (values.rows == 0)
+        return;
+
+    auto indexUpdates = preparePointIndexUpdates(*this, pointIndex, values.rows, true);
+    getRawData<PointData>()->insertPoints(pointIndex, values);
+    for (auto& update : indexUpdates)
+    {
+        update.points->indices = std::move(update.indices);
+        if (update.isSelection)
+            mv::events().notifyDatasetDataSelectionChanged(update.points);
+        else
+            mv::events().notifyDatasetDataChanged(update.points);
+    }
+    mv::events().notifyDatasetDataChanged(this);
+}
+
+void Points::removePoints(const std::uint64_t firstPoint, const std::uint64_t pointCount)
+{
+    if (!isFull())
+        throw std::logic_error("Point-data structural mutation is unavailable for subset datasets");
+    if (firstPoint > getNumPoints() || pointCount > getNumPoints() - firstPoint)
+        throw std::out_of_range("Point-data removal range is out of bounds");
+    if (pointCount == 0)
+        return;
+
+    auto indexUpdates = preparePointIndexUpdates(*this, firstPoint, pointCount, false);
+    getRawData<PointData>()->removePoints(firstPoint, pointCount);
+    for (auto& update : indexUpdates)
+    {
+        update.points->indices = std::move(update.indices);
+        if (update.isSelection)
+            mv::events().notifyDatasetDataSelectionChanged(update.points);
+        else
+            mv::events().notifyDatasetDataChanged(update.points);
+    }
+    mv::events().notifyDatasetDataChanged(this);
+}
+
+void Points::appendDimensions(const PointDataAccessView& values, const std::vector<QString>& dimensionNames)
+{
+    if (!isFull())
+        throw std::logic_error("Point-data structural mutation is unavailable for subset datasets");
+    if (values.columns == 0)
+        return;
+
+    getRawData<PointData>()->appendDimensions(values, dimensionNames);
+    mv::events().notifyDatasetDataDimensionsChanged(this);
+    mv::events().notifyDatasetDataChanged(this);
+}
+
+void Points::insertDimensions(const std::uint64_t dimensionIndex, const PointDataAccessView& values, const std::vector<QString>& dimensionNames)
+{
+    if (!isFull())
+        throw std::logic_error("Point-data structural mutation is unavailable for subset datasets");
+    if (dimensionIndex > getNumDimensions())
+        throw std::out_of_range("Point-data dimension insertion index is out of bounds");
+    if (values.columns == 0)
+        return;
+
+    getRawData<PointData>()->insertDimensions(dimensionIndex, values, dimensionNames);
+    mv::events().notifyDatasetDataDimensionsChanged(this);
+    mv::events().notifyDatasetDataChanged(this);
+}
+
+void Points::removeDimensions(const std::uint64_t firstDimension, const std::uint64_t dimensionCount)
+{
+    if (!isFull())
+        throw std::logic_error("Point-data structural mutation is unavailable for subset datasets");
+    if (firstDimension > getNumDimensions() || dimensionCount > getNumDimensions() - firstDimension)
+        throw std::out_of_range("Point-data dimension removal range is out of bounds");
+    if (dimensionCount == 0)
+        return;
+
+    getRawData<PointData>()->removeDimensions(firstDimension, dimensionCount);
+    mv::events().notifyDatasetDataDimensionsChanged(this);
+    mv::events().notifyDatasetDataChanged(this);
 }
 
 void Points::setRows(const std::uint64_t firstRow, const std::uint64_t rowCount, const PointDataAccessView& values)

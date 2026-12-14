@@ -19,7 +19,8 @@
  * visitor may retain a copy of the view while it processes the callback, and
  * the token keeps the referenced tile or temporary buffer alive for that
  * period. The view is also a typed source for optional write operations; the
- * pointed-to bytes remain read-only. Existing PointData mutation APIs may
+ * pointed-to bytes remain read-only. Backends that retain input values copy
+ * them before the write call returns. Legacy element-level mutation may still
  * materialize tiled storage.
  *
  * @author Thomas Kroes

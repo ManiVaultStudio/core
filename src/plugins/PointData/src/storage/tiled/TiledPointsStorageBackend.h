@@ -66,12 +66,13 @@ struct TiledStorageBackendCreationOptions final : StorageBackendCreationOptions
 };
 
 /**
- * @brief Storage-backend adapter for read-only rectangular tiled point data.
+ * @brief Storage-backend adapter for rectangular tiled point data.
  *
  * The adapter exposes the existing tile index, bounded cache, and lifetime-safe
- * tile views through the common backend contract. It does not duplicate tile
- * ownership: PointDataTiledStorage remains responsible for descriptors,
- * loading, caching, and serialization.
+ * tile views through the common backend contract. Structural edits replace
+ * the layout with a lazy generated layout that references the previous
+ * storage, avoiding full-matrix materialization. PointDataTiledStorage
+ * remains responsible for descriptors, loading, caching, and serialization.
  *
  * Multi-tile fetches schedule acquisitions on a shared pool capped at eight
  * workers. The storage loader itself runs concurrently only when marked
@@ -119,7 +120,7 @@ public:
     /** Returns the tiled backend type. */
     StorageBackendType getType() const override;
 
-    /** Returns tiled access, lazy loading, and materialization capabilities. */
+    /** Returns tiled access, lazy loading, structural mutation, and materialization capabilities. */
     StorageBackendCapabilities getCapabilities() const override;
 
     /** Returns whether this backend serializes tile resources that support project-open staging. */
@@ -180,6 +181,24 @@ public:
 
     /** Loads one row-major element and converts it to float. */
     float getValueAt(std::uint64_t flatIndex) const override;
+
+    /** Appends rows from a typed row-major view. */
+    void appendPoints(const PointDataAccessView& values) override;
+
+    /** Inserts rows from a typed row-major view at the requested index. */
+    void insertPoints(std::uint64_t pointIndex, const PointDataAccessView& values) override;
+
+    /** Removes pointCount rows starting at firstPoint. */
+    void removePoints(std::uint64_t firstPoint, std::uint64_t pointCount) override;
+
+    /** Appends columns from a typed row-major view. */
+    void appendDimensions(const PointDataAccessView& values) override;
+
+    /** Inserts columns from a typed row-major view at the requested index. */
+    void insertDimensions(std::uint64_t dimensionIndex, const PointDataAccessView& values) override;
+
+    /** Removes dimensionCount columns starting at firstDimension. */
+    void removeDimensions(std::uint64_t firstDimension, std::uint64_t dimensionCount) override;
 
     /** Materializes all tiled values into the caller-owned destination buffer. */
     void materialize(char* destination, StorageBackendProgressCallback progress = {}) const override;
